@@ -51,6 +51,12 @@ final class MtkSuRunner {
         Shell.Result result = Shell.run(
                 new String[]{MtkSuProvider.binary(context).getAbsolutePath(), "-c", target},
                 TIMEOUT_SECONDS);
+        if (result.timedOut) {
+            String partial = result.output == null ? "" : result.output.trim();
+            String message = "פג הזמן לאחר " + TIMEOUT_SECONDS
+                    + " שניות בהמתנה ל-mtk-su (המכשיר כנראה אינו פגיע או שהבינארי נתקע).";
+            return new Outcome(false, partial.isEmpty() ? message : message + "\n" + partial);
+        }
         boolean rooted = result.output.contains("uid=0") || result.output.contains("UID: 0");
         return new Outcome(rooted, result.output);
     }

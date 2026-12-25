@@ -21,7 +21,14 @@ public final class ApkInstallReceiver extends BroadcastReceiver {
         int status = intent.getIntExtra(
                 PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+            Intent confirm;
+            try {
+                confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+            } catch (RuntimeException exc) {
+                ApkInstaller.recordResult(context, PackageInstaller.STATUS_FAILURE,
+                        "Could not read confirmation Intent: " + exc.getClass().getSimpleName());
+                return;
+            }
             if (confirm == null) {
                 ApkInstaller.recordResult(context, PackageInstaller.STATUS_FAILURE,
                         "PackageInstaller did not return a confirmation Intent.");

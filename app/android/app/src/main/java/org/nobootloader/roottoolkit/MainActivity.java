@@ -22,6 +22,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.io.InputStream;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -306,9 +307,7 @@ public final class MainActivity extends Activity {
             button.setText(preset);
             button.setOnClickListener(v -> {
                 target.setText(preset);
-                if ("uname -r".equals(preset)) {
-                    target.setSelection(target.getText().length());
-                }
+                target.setSelection(target.getText().length());
                 Toast.makeText(this, "הפקודה מולאה: " + preset, Toast.LENGTH_SHORT).show();
             });
             row.addView(button, new LinearLayout.LayoutParams(
@@ -890,7 +889,7 @@ public final class MainActivity extends Activity {
         row3.setOrientation(LinearLayout.HORIZONTAL);
         addDialogButton(row3, "מדריך הרצה", v -> showGhostLockGuide());
         addDialogButton(row3, "העתקת פקודות ADB",
-                v -> copyText("פקודות אבחון GhostLock ל-ADB", GhostLock.DIAGNOSTIC_COMMANDS()));
+                v -> copyText("פקודות אבחון GhostLock ל-ADB", GhostLock.DIAGNOSTIC_COMMANDS(this)));
         layout.addView(row3);
 
         LinearLayout row4 = new LinearLayout(this);
@@ -930,8 +929,10 @@ public final class MainActivity extends Activity {
                 .append(" · ").append(managerBundled ? "APK BakaSU מצורף ל-build"
                         : "APK BakaSU אינו מצורף");
 
-        if (GhostLock.isExternalModuleStaged()) {
-            text.append(" · מודול kernelsu.ko חיצוני מוכן ב-storage");
+        if (GhostLock.isExternalModuleStaged() || GhostLock.isExternalModuleStaged(this)) {
+            java.io.File staged = GhostLock.externalModuleFile(this);
+            text.append(" · מודול kernelsu.ko חיצוני מוכן")
+                    .append(staged != null ? " (" + staged.getAbsolutePath() + ")" : " ב-storage");
         }
         ghostLockSource.setText(text.toString());
     }
@@ -1268,31 +1269,83 @@ public final class MainActivity extends Activity {
         ghostLockStatus.setText("מעתיק מודול חיצוני ל-storage...");
         new Thread(() -> {
             String error = null;
-            java.io.File target = new java.io.File(
-                    android.os.Environment.getExternalStorageDirectory(), "kernelsu.ko");
-            try (InputStream in = getContentResolver().openInputStream(uri);
-                 java.io.FileOutputStream out = new java.io.FileOutputStream(target)) {
-                if (in == null) throw new java.io.IOException("Input stream is null");
-                byte[] buffer = new byte[8192];
-                int read;
-                while ((read = in.read(buffer)) != -1) {
-                    out.write(buffer, 0, read);
+            java.io.File saved = null;
+            java.io.File[] candidates = buildKoTargetCandidates();
+            try {
+                byte[] payload = readKoPayload(uri);
+                if (payload.length < 4
+                        || payload[0] != 0x7F
+                        || payload[1] != 'E'
+                        || payload[2] != 'L'
+                        || payload[3] != 'F') {
+                    error = "הקובץ שנבחר אינו מודול קרנל תקין (חסר header של ELF).";
+                } else {
+                    Exception lastFailure = null;
+                    for (java.io.File target : candidates) {
+                        if (target == null) {
+                            continue;
+                        }
+                        try (java.io.FileOutputStream out = new java.io.FileOutputStream(target)) {
+                            out.write(payload);
+                            out.flush();
+                            saved = target;
+                            break;
+                        } catch (Exception writeExc) {
+                            lastFailure = writeExc;
+                            if (target.exists()) {
+                                target.delete();
+                            }
+                        }
+                    }
+                    if (saved == null) {
+                        error = "כשל בהעתקת המודול: "
+                                + (lastFailure != null ? lastFailure.getMessage() : "אין הרשאת כתיבה");
+                    }
                 }
-                out.flush();
             } catch (Exception exc) {
-                error = "כשל בהעתקת המודול: " + exc.getMessage();
+                error = "כשל בקריאת המודול: " + exc.getMessage();
             }
             final String finalError = error;
+            final java.io.File finalSaved = saved;
             runOnUiThread(() -> {
                 setGhostLockBusy(false);
                 if (finalError != null) {
                     ghostLockStatus.setText(finalError);
-                } else {
-                    ghostLockStatus.setText("המודול הועתק בהצלחה אל /sdcard/kernelsu.ko");
+                } else if (finalSaved != null) {
+                    ghostLockStatus.setText("המודול הועתק בהצלחה אל "
+                            + finalSaved.getAbsolutePath());
                 }
                 refreshGhostLockSource();
             });
         }).start();
+    }
+
+    private java.io.File[] buildKoTargetCandidates() {
+        java.io.File legacy = new java.io.File(
+                android.os.Environment.getExternalStorageDirectory(), "kernelsu.ko");
+        java.io.File appDir = getExternalFilesDir(null);
+        java.io.File scoped = appDir != null ? new java.io.File(appDir, "kernelsu.ko") : null;
+        return new java.io.File[]{legacy, scoped};
+    }
+
+    private byte[] readKoPayload(Uri uri) throws java.io.IOException {
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) {
+                throw new java.io.IOException("Input stream is null");
+            }
+            byte[] chunk = new byte[8192];
+            int total = 0;
+            int read;
+            while ((read = in.read(chunk)) != -1) {
+                total += read;
+                if (total > 32 * 1024 * 1024) {
+                    throw new java.io.IOException("הקובץ גדול מדי (מעל 32MB)");
+                }
+                buffer.write(chunk, 0, read);
+            }
+        }
+        return buffer.toByteArray();
     }
 
     @Override
@@ -1354,7 +1407,7 @@ public final class MainActivity extends Activity {
         row1.setPadding(0, pad / 2, 0, 0);
         addDialogButton(row1, "תיעוד GhostLock", v -> openUrl(GhostLock.DOC_URL));
         addDialogButton(row1, "העתקת פקודות ADB",
-                v -> copyText("פקודות אבחון GhostLock ל-ADB", GhostLock.DIAGNOSTIC_COMMANDS()));
+                v -> copyText("פקודות אבחון GhostLock ל-ADB", GhostLock.DIAGNOSTIC_COMMANDS(this)));
         content.addView(row1);
 
         LinearLayout row2 = new LinearLayout(this);
@@ -1446,7 +1499,11 @@ public final class MainActivity extends Activity {
             Toast.makeText(this, "האפליקציה לא מותקנת", Toast.LENGTH_SHORT).show();
             return;
         }
-        startActivity(launch);
+        try {
+            startActivity(launch);
+        } catch (RuntimeException exc) {
+            Toast.makeText(this, "לא ניתן לפתוח את האפליקציה", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private String buildSummary() {
@@ -1555,9 +1612,24 @@ public final class MainActivity extends Activity {
             device.put("model", Build.MODEL);
             device.put("device", Build.DEVICE);
             device.put("product", Build.PRODUCT);
+            device.put("board", Build.BOARD);
             device.put("chipset", chipsetKey());
             device.put("abi", Device.primaryAbi());
-            android.put("release", Build.VERSION.RELEASE);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                device.put("soc_manufacturer", Build.SOC_MANUFACTURER == null ? "" : Build.SOC_MANUFACTURER);
+                device.put("soc_model", Build.SOC_MODEL == null ? "" : Build.SOC_MODEL);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && Build.SUPPORTED_ABIS != null) {
+                JSONArray abis = new JSONArray();
+                for (String abi : Build.SUPPORTED_ABIS) {
+                    abis.put(abi);
+                }
+                device.put("abis", abis);
+            }
+            String release = Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE;
+            int dot = release.indexOf('.');
+            android.put("release", release);
+            android.put("major", dot > 0 ? release.substring(0, dot) : release);
             android.put("sdk", Build.VERSION.SDK_INT);
             android.put("security_patch", securityPatch());
             android.put("build_id", Build.ID);
@@ -1673,7 +1745,11 @@ public final class MainActivity extends Activity {
         intent.setType("text/plain");
         intent.putExtra(Intent.EXTRA_SUBJECT, "דוח אבחון של ערכת כלי Root");
         intent.putExtra(Intent.EXTRA_TEXT, reportJson);
-        startActivity(Intent.createChooser(intent, "שיתוף דוח"));
+        try {
+            startActivity(Intent.createChooser(intent, "שיתוף דוח"));
+        } catch (RuntimeException exc) {
+            Toast.makeText(this, "אין אפליקציה זמינה לשיתוף", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void openFinder() {

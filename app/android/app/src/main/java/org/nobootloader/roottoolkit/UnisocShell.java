@@ -180,9 +180,9 @@ final class UnisocShell {
         Result size = commandLocked("wc -c < /sdcard/unisoc-su.sh", 8000);
         int expected;
         try {
-            expected = scriptText.getBytes("UTF-8").length;
+            expected = body.getBytes("UTF-8").length;
         } catch (Exception exc) {
-            expected = scriptText.length();
+            expected = body.length();
         }
         int actual = firstInteger(size.output);
         if (!size.ok || actual != expected) {
@@ -209,8 +209,7 @@ final class UnisocShell {
                     return new Result(true, trimNewlines(text));
                 }
                 if (text.contains("must be run as the system user")
-                        || text.contains("library path not found")
-                        || text.contains("Unisoc-SU Shell provided by")) {
+                        || text.contains("library path not found")) {
                     rx.setLength(0);
                     return new Result(false, trimNewlines(text));
                 }

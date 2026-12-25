@@ -70,6 +70,10 @@ final class GhostLock {
      * socket), so the commands below only document its use.
      */
     static String DIAGNOSTIC_COMMANDS() {
+        return DIAGNOSTIC_COMMANDS(null);
+    }
+
+    static String DIAGNOSTIC_COMMANDS(Context context) {
         StringBuilder sb = new StringBuilder();
         sb.append("adb shell uname -r\n");
         sb.append("adb shell getprop ro.build.version.security_patch\n");
@@ -78,9 +82,11 @@ final class GhostLock {
         sb.append("adb shell getprop ro.hardware\n");
         sb.append("adb shell \"zcat /proc/config.gz | grep CONFIG_FUTEX_PI\"\n");
         sb.append("adb shell ls -l /dev/ashmem");
-        if (isExternalModuleStaged()) {
+        File staged = externalModuleFile(context);
+        if (staged != null) {
+            String path = staged.getAbsolutePath();
             sb.append("\n\n# טעינת מודול KernelSU חיצוני (אחרי השגת root זמני):\n");
-            sb.append("adb shell cp /sdcard/kernelsu.ko /data/local/tmp/kernelsu.ko\n");
+            sb.append("adb shell cp ").append(path).append(" /data/local/tmp/kernelsu.ko\n");
             sb.append("adb shell insmod /data/local/tmp/kernelsu.ko");
         }
         sb.append("\n\n# אחרי שה-exploit מדווח ROOTED — קליינט ה-su שהוא עצמו התקין:\n");
@@ -99,13 +105,37 @@ final class GhostLock {
     }
 
     public static boolean isExternalModuleStaged() {
+        return isExternalModuleStaged(null);
+    }
+
+    public static boolean isExternalModuleStaged(Context context) {
+        return externalModuleFile(context) != null;
+    }
+
+    static File externalModuleFile(Context context) {
         try {
-            java.io.File file = new java.io.File(
+            File legacy = new File(
                     android.os.Environment.getExternalStorageDirectory(), "kernelsu.ko");
-            return file.exists() && file.isFile();
+            if (legacy.exists() && legacy.isFile() && legacy.length() > 0) {
+                return legacy;
+            }
         } catch (Exception ignored) {
-            return false;
+            // Fall through to app-scoped external storage on Android 11+.
         }
+        if (context != null) {
+            try {
+                File dir = context.getExternalFilesDir(null);
+                if (dir != null) {
+                    File scoped = new File(dir, "kernelsu.ko");
+                    if (scoped.exists() && scoped.isFile() && scoped.length() > 0) {
+                        return scoped;
+                    }
+                }
+            } catch (Exception ignored) {
+                // External app storage unavailable.
+            }
+        }
+        return null;
     }
 
     static final class KernelVerdict {
@@ -392,7 +422,7 @@ final class GhostLock {
         boolean forkBundled = ApkInstaller.isBundled(context, FORK_ASSET_NAME);
         boolean managerInstalled = KernelSuManager.isInstalled(context);
         boolean managerBundled = ApkInstaller.isBundled(context, KernelSuManager.ASSET_NAME);
-        boolean externalModule = isExternalModuleStaged();
+        File externalModule = externalModuleFile(context);
         String manager = RootDetector.manager();
 
         text.append("=== GhostLock (CVE-2026-43499) — בדיקת התאמה ===\n");
@@ -420,8 +450,8 @@ final class GhostLock {
                 .append(managerInstalled ? "מותקן"
                         : (managerBundled ? "לא מותקן; ה-APK מצורף ל-build"
                                 : "לא מותקן; ה-APK אינו מצורף ל-build זה")).append("\n");
-        if (externalModule) {
-            text.append("מודול חיצוני מוכן: /sdcard/kernelsu.ko\n");
+        if (externalModule != null) {
+            text.append("מודול חיצוני מוכן: ").append(externalModule.getAbsolutePath()).append("\n");
         }
         if (managerInstalled) {
             text.append("הערה: התקנת מנהל KernelSU-family לבדה אינה מעניקה root; נדרשים ")
@@ -461,7 +491,7 @@ final class GhostLock {
                 + "נדרש ADB (USB או אלחוטי): כדי להריץ את הניצול צריך adb פעיל. "
                 + "אין root בלחיצה אחת: ה-companion לא מריץ ניצול, וה-su מותקן ל-mount "
                 + "namespace של adbd, כך שבלי adbd אין root זמני. גם אחרי הצלחה ה-root נעלם "
-                + "ב-reboot (ולא זמין לאפליקציות אחרים).\n\n"
+                + "ב-reboot (ולא זמין לאפליקציות אחרות).\n\n"
                 + "1. בדקו התאמה: לחצו \"בדיקת התאמה מלאה\" כאן, ואז \"חיפוש פורט ב-Finder\". "
                 + "הזינו דגם מדויק, Android, uname -r ו-SPL.\n\n"
                 + "2. אל תעבירו payload בין מכשירים: offsets חייבים להתאים ל-build המדויק. "
