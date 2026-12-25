@@ -1,0 +1,41 @@
+name: בדיקות אבחון ופרטיות במחשב
+
+"on":
+  push:
+    branches: [main]
+    paths:
+      - "app/desktop/**"
+      - "docs/finder-engine.js"
+      - "docs/finder-data.js"
+      - ".github/workflows/desktop-diagnostics.yml"
+  pull_request:
+    paths:
+      - "app/desktop/**"
+      - "docs/finder-engine.js"
+      - "docs/finder-data.js"
+      - ".github/workflows/desktop-diagnostics.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: בדיקות Python (ללא מכשיר)
+        run: python -B -m unittest discover -s app/desktop/tests -v
+      - name: בדיקות מנוע Finder (Node)
+        run: node app/desktop/tests/test_finder.js

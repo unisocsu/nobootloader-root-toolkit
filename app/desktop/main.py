@@ -1,10 +1,11 @@
-"""Root Toolkit desktop companion (v0.3).
+"""Root Toolkit desktop companion (v0.4.0).
 
 Read-only ADB diagnostics for Android devices you own or are authorized to
-service. This build does not unlock, root, flash, or write to any device.
+service. This build does not unlock, root, flash, or write to arbitrary device
+state. Optional read-only partition export requires explicit confirmation.
 It collects public build properties, parses the kernel, discovers boot-related
 partitions and basic security posture (all read-only), exports a JSON report,
-and hands the metadata to the repository's Finder:
+matches offline against the Finder dataset, and hands metadata to the browser Finder:
 
     https://unisocsu.github.io/nobootloader-root-toolkit/finder.html
 
@@ -27,8 +28,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 
+from audit import AuditLogger
+import local_matcher
+import partition_export
+
 APP_NAME = "Root Toolkit"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 SCHEMA = 2
 FINDER_BASE = "https://unisocsu.github.io/nobootloader-root-toolkit/finder.html"
 
@@ -204,7 +209,7 @@ _KERNEL_RE = re.compile(r"^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)(?:-rc(
 # Matches a line from `ls -l /dev/block/by-name/`, e.g.:
 #   lrwxrwxrwx 1 root root 21 2026-01-01 00:00 boot_a -> /dev/block/sda12
 _LS_LINK_RE = re.compile(
-    r"(?P<name>[\w.]+)\s*->\s*(?P<target>/dev/block/\S+)\s*$"
+    r"(?P<name>[\w.-]+)\s*->\s*(?P<target>/dev/block/\S+)\s*$"
 )
 
 
@@ -611,8 +616,9 @@ def human_summary(report: dict[str, object]) -> str:
 def collect_report(serial: str, deep: bool = False) -> dict[str, object]:
     """Collect a report. `deep` adds partition discovery + security posture.
 
-    Deep collection runs only read-only commands: `ls -l /dev/block/by-name/`
-    and `getenforce`. It never opens a partition, runs `dd`, or writes.
+    Deep collection runs only read-only commands: `ls -l /dev/block/by-name/`,
+    `cat /proc/partitions` and `getenforce`. It never opens a partition, runs
+    `dd`, or writes.
     """
     props = get_properties(serial)
     kernel_raw = run_adb("-s", serial, "shell", "uname", "-r").strip()
@@ -658,42 +664,139 @@ def _pick_device(serial: str | None) -> str:
     return devices[0]["serial"]
 
 
-def run_cli(args: argparse.Namespace) -> int:
-    try:
-        serial = _pick_device(args.serial)
-        report = collect_report(serial, deep=args.deep)
-    except (RuntimeError, subprocess.SubprocessError) as exc:
-        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
-        return 2
-
-    if args.export:
-        write_report(report, args.export)
+def _print_cli_output(args: argparse.Namespace, report: dict[str, object]) -> None:
     if args.summary:
         print(human_summary(report))
+    if args.match:
+        result = local_matcher.match_report(
+            report, channel=args.channel or "", shizuku=bool(args.shizuku)
+        )
+        print(local_matcher.format_match_summary(result))
     if args.finder or args.open_finder:
         url = build_finder_url(report)
         print(url)
         if args.open_finder:
             webbrowser.open(url)
-    if not any((args.summary, args.finder, args.open_finder)):
+    explicit = (
+        args.export,
+        args.summary,
+        args.finder,
+        args.open_finder,
+        args.match,
+        args.export_partition,
+    )
+    if not any(explicit):
         print(json.dumps(report, indent=2, ensure_ascii=False))
+
+
+def _handle_cli_partition_export(
+    args: argparse.Namespace,
+    serial: str,
+    report: dict[str, object],
+    audit: AuditLogger,
+) -> int:
+    partitions = report.get("partitions")
+    if not isinstance(partitions, dict) or not partitions.get("entries"):
+        print(
+            json.dumps({"error": "לא זוהו מחיצות לייצוא. הפעילו בדיקה עמוקה."}, ensure_ascii=False),
+            file=sys.stderr,
+        )
+        audit.record("export_partition", serial, "adb exec-out dd", False, "no_partitions")
+        return 2
+
+    destination = args.output or Path(f"{args.export_partition}.img")
+    try:
+        preview = partition_export.build_export_preview(
+            args.export_partition, partitions, destination
+        )
+    except ValueError as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        audit.record("export_partition", serial, "adb exec-out dd", False, "invalid_partition")
+        return 2
+
+    if not args.confirm_export:
+        print(partition_export.format_export_preview(preview))
+        print("\nלא בוצעה קריאה. לאישור וייצוא הוסיפו --confirm-export.")
+        audit.record("export_partition_preview", serial, "preview_only", True)
+        return 0
+
+    binary = adb_path()
+    if not binary:
+        message = "ADB לא נמצא. התקינו Android Platform Tools והוסיפו את adb ל-PATH."
+        print(json.dumps({"error": message}, ensure_ascii=False), file=sys.stderr)
+        audit.record("export_partition", serial, "adb exec-out dd", False, "adb_missing")
+        return 2
+
+    try:
+        metadata = partition_export.export_partition_image(
+            serial, args.export_partition, partitions, destination, binary
+        )
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        audit.record("export_partition", serial, "adb exec-out dd", False, "export_failed")
+        return 3
+
+    audit.record("export_partition", serial, "adb exec-out dd", True)
+    print(json.dumps(metadata, indent=2, ensure_ascii=False))
+    return 0
+
+
+def run_cli(args: argparse.Namespace) -> int:
+    """שומר את הדוח לפני הצגת פלט שהתבקש במפורש."""
+    audit = AuditLogger(args.audit_log)
+    need_deep = bool(args.deep or args.export_partition)
+    try:
+        serial = _pick_device(args.serial)
+        report = collect_report(serial, deep=need_deep)
+    except (RuntimeError, subprocess.SubprocessError) as exc:
+        audit.record("collect_report", args.serial or "", "adb getprop/uname", False, "collect_failed")
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+
+    audit.record(
+        "collect_report",
+        serial,
+        "adb getprop/uname/partitions/getenforce" if need_deep else "adb getprop/uname",
+        True,
+    )
+
+    if args.export:
+        try:
+            write_report(report, args.export)
+        except OSError:
+            audit.record("export_report", serial, "write_report", False, "write_failed")
+            message = "שמירת הדוח נכשלה. בדקו את נתיב היעד, הרשאות הכתיבה והמקום הפנוי."
+            print(json.dumps({"error": message}, ensure_ascii=False), file=sys.stderr)
+            return 3
+        audit.record("export_report", serial, "write_report", True)
+
+    if args.export_partition:
+        export_code = _handle_cli_partition_export(args, serial, report, audit)
+        if export_code != 0:
+            return export_code
+
+    _print_cli_output(args, report)
     return 0
 
 
 # --------------------------------------------------------------------------
 # GUI (PySide6, imported lazily so CLI/tests work without it)
 # --------------------------------------------------------------------------
-def run_gui() -> int:
+def run_gui(initial_deep: bool = False, audit_log: Path | None = None) -> int:
     try:
+        from PySide6.QtCore import QThread, Qt, Signal
         from PySide6.QtWidgets import (
             QApplication,
             QCheckBox,
             QComboBox,
+            QDialog,
             QFileDialog,
             QHBoxLayout,
+            QInputDialog,
             QLabel,
             QMainWindow,
             QMessageBox,
+            QPlainTextEdit,
             QPushButton,
             QTableWidget,
             QTableWidgetItem,
@@ -708,15 +811,29 @@ def run_gui() -> int:
         )
         return 3
 
-    from PySide6.QtCore import Qt
+    class TaskWorker(QThread):
+        finished_ok = Signal(object)
+        failed = Signal(str)
+
+        def __init__(self, fn) -> None:
+            super().__init__()
+            self._fn = fn
+
+        def run(self) -> None:
+            try:
+                self.finished_ok.emit(self._fn())
+            except Exception as exc:  # noqa: BLE001
+                self.failed.emit(str(exc))
 
     class MainWindow(QMainWindow):
         def __init__(self) -> None:
             super().__init__()
             self.setWindowTitle(f"ערכת כלי Root — בודק מכשירים {VERSION}")
-            self.resize(820, 560)
+            self.resize(900, 600)
             self.report: dict[str, object] | None = None
             self.devices: list[dict[str, str]] = []
+            self.audit = AuditLogger(audit_log)
+            self._worker: TaskWorker | None = None
 
             self.status = QLabel(
                 "בדיקה בקריאה בלבד. חברו מכשיר שבבעלותכם והפעילו ניפוי שגיאות USB."
@@ -728,16 +845,17 @@ def run_gui() -> int:
             self.refresh_button = QPushButton("זיהוי מכשירים")
             self.inspect_button = QPushButton("בדיקת המכשיר הנבחר")
             self.export_button = QPushButton("ייצוא דוח JSON")
+            self.match_button = QPushButton("התאמה מקומית (אופליין)")
+            self.partition_export_button = QPushButton("ייצוא מחיצה (קריאה בלבד)")
             self.finder_button = QPushButton("פתיחה ב-Finder")
             self.copy_button = QPushButton("העתקת קישור ל-Finder")
             self.deep_box = QCheckBox("סריקה עמוקה (מחיצות + אבטחה, בקריאה בלבד)")
+            self.deep_box.setChecked(initial_deep)
             self.deep_box.setToolTip(
-                "מריץ רק `ls -l /dev/block/by-name/` ו-`getenforce`; "
+                "מריץ רק `ls -l /dev/block/by-name/`, `cat /proc/partitions` ו-`getenforce`; "
                 "אף מחיצה אינה נפתחת או מועתקת."
             )
-            self.export_button.setEnabled(False)
-            self.finder_button.setEnabled(False)
-            self.copy_button.setEnabled(False)
+            self._set_actions(False)
 
             self.table = QTableWidget(0, 2)
             self.table.setHorizontalHeaderLabels(["מאפיין", "ערך"])
@@ -752,8 +870,12 @@ def run_gui() -> int:
             action_row = QHBoxLayout()
             action_row.addWidget(self.inspect_button)
             action_row.addWidget(self.export_button)
-            action_row.addWidget(self.finder_button)
-            action_row.addWidget(self.copy_button)
+            action_row.addWidget(self.match_button)
+            action_row.addWidget(self.partition_export_button)
+
+            finder_row = QHBoxLayout()
+            finder_row.addWidget(self.finder_button)
+            finder_row.addWidget(self.copy_button)
 
             layout = QVBoxLayout()
             layout.addWidget(self.status)
@@ -761,6 +883,7 @@ def run_gui() -> int:
             layout.addWidget(self.deep_box)
             layout.addWidget(self.table, 1)
             layout.addLayout(action_row)
+            layout.addLayout(finder_row)
 
             root = QWidget()
             root.setLayout(layout)
@@ -769,9 +892,17 @@ def run_gui() -> int:
             self.refresh_button.clicked.connect(self.refresh_devices)
             self.inspect_button.clicked.connect(self.inspect_selected)
             self.export_button.clicked.connect(self.export_report)
+            self.match_button.clicked.connect(self.show_local_matches)
+            self.partition_export_button.clicked.connect(self.export_selected_partition)
             self.finder_button.clicked.connect(self.open_finder)
             self.copy_button.clicked.connect(self.copy_finder_link)
             self.refresh_devices()
+
+        def _set_busy(self, busy: bool) -> None:
+            self.refresh_button.setEnabled(not busy)
+            self.inspect_button.setEnabled(not busy and bool(self.devices))
+            self.deep_box.setEnabled(not busy)
+            self._set_actions((not busy) and (self.report is not None))
 
         def refresh_devices(self) -> None:
             self.device_box.clear()
@@ -799,18 +930,43 @@ def run_gui() -> int:
 
         def _set_actions(self, enabled: bool) -> None:
             self.export_button.setEnabled(enabled)
+            self.match_button.setEnabled(enabled)
             self.finder_button.setEnabled(enabled)
             self.copy_button.setEnabled(enabled)
+            has_partitions = (
+                enabled
+                and isinstance(self.report, dict)
+                and isinstance(self.report.get("partitions"), dict)
+                and bool(self.report["partitions"].get("entries"))
+            )
+            self.partition_export_button.setEnabled(has_partitions)
 
         def inspect_selected(self) -> None:
             serial = self.device_box.currentData()
-            if not serial:
+            if not serial or self._worker is not None:
                 return
-            try:
-                self.report = collect_report(serial, deep=self.deep_box.isChecked())
-            except (RuntimeError, subprocess.SubprocessError) as exc:
-                QMessageBox.critical(self, "הבדיקה נכשלה", str(exc))
-                return
+            deep = self.deep_box.isChecked()
+            self._set_busy(True)
+            self.status.setText(f"בודק את המכשיר {serial}...")
+
+            def _job() -> dict[str, object]:
+                return collect_report(serial, deep=deep)
+
+            worker = TaskWorker(_job)
+            worker.finished_ok.connect(lambda data: self._on_inspect_ok(serial, deep, data))
+            worker.failed.connect(lambda err: self._on_inspect_fail(serial, err))
+            self._worker = worker
+            worker.start()
+
+        def _on_inspect_ok(self, serial: str, deep: bool, report: dict[str, object]) -> None:
+            self._worker = None
+            self.report = report
+            self.audit.record(
+                "collect_report",
+                serial,
+                "adb getprop/uname/partitions/getenforce" if deep else "adb getprop/uname",
+                True,
+            )
             rows = _report_rows(self.report)
             self.table.setRowCount(0)
             for key, value in rows:
@@ -818,9 +974,15 @@ def run_gui() -> int:
                 self.table.insertRow(row)
                 self.table.setItem(row, 0, QTableWidgetItem(key))
                 self.table.setItem(row, 1, QTableWidgetItem(value or "(ריק)"))
-            mode = "סריקה עמוקה בקריאה בלבד" if self.deep_box.isChecked() else "קריאה בלבד"
+            mode = "סריקה עמוקה בקריאה בלבד" if deep else "קריאה בלבד"
             self.status.setText(f"הבדיקה הושלמה ({mode}): {serial}")
-            self._set_actions(True)
+            self._set_busy(False)
+
+        def _on_inspect_fail(self, serial: str, error: str) -> None:
+            self._worker = None
+            self.audit.record("collect_report", serial, "adb getprop/uname", False, "collect_failed")
+            self._set_busy(False)
+            QMessageBox.critical(self, "הבדיקה נכשלה", error)
 
         def export_report(self) -> None:
             if not self.report:
@@ -833,11 +995,128 @@ def run_gui() -> int:
             )
             if not path:
                 return
+            serial = str(self.report.get("serial") or "")
             try:
                 write_report(self.report, Path(path))
+                self.audit.record("export_report", serial, "write_report", True)
                 self.status.setText(f"הדוח נשמר: {path}")
-            except OSError as exc:
-                QMessageBox.critical(self, "הייצוא נכשל", str(exc))
+            except OSError:
+                self.audit.record("export_report", serial, "write_report", False, "write_failed")
+                QMessageBox.critical(
+                    self,
+                    "הייצוא נכשל",
+                    "שמירת הדוח נכשלה. בדקו את נתיב היעד והרשאות הכתיבה.",
+                )
+
+        def show_local_matches(self) -> None:
+            if not self.report:
+                return
+            result = local_matcher.match_report(self.report)
+            summary_text = local_matcher.format_match_summary(result)
+            dialog = QDialog(self)
+            dialog.setWindowTitle("התאמה מקומית (אופליין)")
+            dialog.resize(760, 520)
+            dialog_layout = QVBoxLayout(dialog)
+            viewer = QPlainTextEdit()
+            viewer.setReadOnly(True)
+            viewer.setPlainText(summary_text)
+            dialog_layout.addWidget(viewer, 1)
+            buttons = QHBoxLayout()
+            copy_btn = QPushButton("העתקת תוצאות")
+            close_btn = QPushButton("סגירה")
+            copy_btn.clicked.connect(
+                lambda: QApplication.clipboard().setText(summary_text)
+            )
+            close_btn.clicked.connect(dialog.accept)
+            buttons.addWidget(copy_btn)
+            buttons.addWidget(close_btn)
+            dialog_layout.addLayout(buttons)
+            dialog.exec()
+
+        def export_selected_partition(self) -> None:
+            if not self.report or self._worker is not None:
+                return
+            partitions = self.report.get("partitions")
+            if not isinstance(partitions, dict) or not isinstance(partitions.get("entries"), dict):
+                return
+            names = sorted(partitions["entries"].keys())
+            partition_name, ok = QInputDialog.getItem(
+                self,
+                "בחירת מחיצה לייצוא (קריאה בלבד)",
+                "בחרו מחיצה מתוך /dev/block/by-name:",
+                names,
+                0,
+                False,
+            )
+            if not ok or not partition_name:
+                return
+            path, _ = QFileDialog.getSaveFileName(
+                self,
+                "שמירת תמונת מחיצה",
+                f"{partition_name}.img",
+                "קובצי תמונה (*.img);;כל הקבצים (*)",
+            )
+            if not path:
+                return
+            destination = Path(path)
+            try:
+                preview = partition_export.build_export_preview(
+                    partition_name, partitions, destination
+                )
+            except ValueError as exc:
+                QMessageBox.critical(self, "בחירה לא תקינה", str(exc))
+                return
+
+            reply = QMessageBox.question(
+                self,
+                "אישור ייצוא מחיצה (קריאה בלבד)",
+                partition_export.format_export_preview(preview) + "\n\nלהמשיך בייצוא?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if reply != QMessageBox.Yes:
+                return
+
+            binary = adb_path()
+            if not binary:
+                QMessageBox.critical(self, "ADB לא נמצא", "לא ניתן לאתר את adb ב-PATH.")
+                return
+            serial = str(self.report.get("serial") or "")
+            self._set_busy(True)
+            self.status.setText(f"מייצא את המחיצה {partition_name} בקריאה בלבד...")
+
+            def _job() -> dict[str, object]:
+                return partition_export.export_partition_image(
+                    serial, partition_name, partitions, destination, binary
+                )
+
+            worker = TaskWorker(_job)
+            worker.finished_ok.connect(
+                lambda meta: self._on_partition_export_ok(serial, meta)
+            )
+            worker.failed.connect(
+                lambda err: self._on_partition_export_fail(serial, err)
+            )
+            self._worker = worker
+            worker.start()
+
+        def _on_partition_export_ok(self, serial: str, meta: dict[str, object]) -> None:
+            self._worker = None
+            self.audit.record("export_partition", serial, "adb exec-out dd", True)
+            self._set_busy(False)
+            summary = (
+                f"המחיצה {meta['partition']} יוצאה בהצלחה.\n"
+                f"גודל: {human_bytes(int(meta['bytes']))}\n"
+                f"SHA-256: {meta['sha256']}"
+            )
+            self.status.setText(f"הייצוא הושלם: {meta['partition']} ({meta['sha256'][:12]}...)")
+            QMessageBox.information(self, "ייצוא מחיצה הושלם", summary)
+
+        def _on_partition_export_fail(self, serial: str, error: str) -> None:
+            self._worker = None
+            self.audit.record("export_partition", serial, "adb exec-out dd", False, "export_failed")
+            self._set_busy(False)
+            QMessageBox.critical(self, "ייצוא המחיצה נכשל", error)
 
         def open_finder(self) -> None:
             if not self.report:
@@ -896,6 +1175,9 @@ def run_gui() -> int:
                     ("מחיצות boot", ", ".join(map(str, boot)) if boot else "לא זוהתה אף מחיצה מוכרת"),
                 ]
             )
+            boot_bytes = partitions.get("boot_related_bytes") or 0
+            if boot_bytes:
+                rows.append(("גודל boot", human_bytes(int(boot_bytes))))
         security = report.get("security", {})
         if isinstance(security, dict) and security:
             rows.extend(
@@ -931,7 +1213,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("-h", "--help", action="help", help="הצגת עזרה זו ויציאה")
     parser.add_argument("--cli", action="store_true", help="הדפסת JSON במקום פתיחת ממשק גרפי")
     parser.add_argument("--serial", help="בחירת מספר סידורי ספציפי של מכשיר ADB")
-    parser.add_argument("--export", type=Path, help="כתיבת דוח ה-JSON לנתיב הזה")
+    parser.add_argument("--export", type=Path, help="שמירת הדוח לקובץ בלי להדפיס את ה-JSON למסוף")
     parser.add_argument("--finder", action="store_true", help="הדפסת קישור Finder")
     parser.add_argument(
         "--deep",
@@ -945,6 +1227,40 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--open-finder", action="store_true", help="פתיחת קישור Finder בדפדפן"
     )
     parser.add_argument(
+        "--match",
+        action="store_true",
+        help="התאמה מקומית אופליין מול מאגר הכלים (ללא דפדפן)",
+    )
+    parser.add_argument(
+        "--channel",
+        choices=("app", "adb", "bootloader", "none"),
+        help="סינון התאמה מקומית לפי ערוץ הרצה",
+    )
+    parser.add_argument(
+        "--shizuku",
+        action="store_true",
+        help="סימון ש-Shizuku פעיל עבור ההתאמה המקומית",
+    )
+    parser.add_argument(
+        "--export-partition",
+        help="תצוגה מקדימה או ייצוא בקריאה בלבד של מחיצה מ-/dev/block/by-name",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        help="נתיב קובץ היעד עבור --export-partition",
+    )
+    parser.add_argument(
+        "--confirm-export",
+        action="store_true",
+        help="אישור מפורש לביצוע קריאת המחיצה (בלעדיו מוצגת תצוגה מקדימה בלבד)",
+    )
+    parser.add_argument(
+        "--audit-log",
+        type=Path,
+        help="שמירת יומן ביקורת מקומי (JSONL) ללא סודות או מספר סידורי גולמי",
+    )
+    parser.add_argument(
         "--version",
         action="version",
         version=f"ערכת כלי Root {VERSION}",
@@ -955,9 +1271,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    if args.cli or args.export or args.finder or args.open_finder or args.summary:
+    if any(
+        (
+            args.cli,
+            args.export,
+            args.finder,
+            args.open_finder,
+            args.summary,
+            args.match,
+            args.export_partition,
+        )
+    ):
         return run_cli(args)
-    return run_gui()
+    return run_gui(initial_deep=args.deep, audit_log=args.audit_log)
 
 
 if __name__ == "__main__":

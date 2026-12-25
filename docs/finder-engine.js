@@ -87,7 +87,7 @@
     return '';
   }
 
-  /* ---------- 14 הכלים המתועדים ---------- */
+  /* ---------- 15 הכלים המתועדים ---------- */
   var KMI_BRANCHES = ['5.10', '5.15', '6.1', '6.6', '6.12', '6.18'];
 
   function matchGhostLock(d) {
@@ -181,6 +181,9 @@
       }
       return { status: 'likely', reason: 'הקרנל ' + k.ver + ' < ' + fixes[k.branch] + ' בענף ' + k.branch + ' — פגיע לפי הגרסה.' + splNote + ' ה-PoC הציבורי הוא trigger בלבד; ל-root נדרש פורט קהילתי (Xiaomi 18 Pro 6.18.21, OnePlus 15T 6.12.69, OnePlus Ace 6, Xiaomi 15, OnePlus 13, realme RMX5010, OnePlus Pad 3 6.6.118, realme RMX6699 6.6.118).' };
     }
+    if (verGte(k, '7.2-rc3')) {
+      return { status: 'patched', reason: 'הקרנל ' + k.ver + ' ≥ 7.2-rc3 — תוקן ב-mainline (commit 920f893f735e).' };
+    }
     return { status: 'unknown', reason: 'אין גרסה מתוקנת מוצהרת לענף ' + k.branch + ' (התיקונים המתועדים: 5.10.262, 5.15.213, 6.1.180, 6.6.147, 6.12.100, 6.18.41, 7.1.5, 7.2-rc3; mainline 920f893f735e). הטווח הפגיע הוא 5.7 ומעלה — ייתכן שפגיע.' + splNote };
   }
 
@@ -196,16 +199,6 @@
       return { status: 'check', reason: 'ענף ' + k.branch + ': FFWheel (hidpp_probe UAF דרך /dev/uhid) מאומת על חומרה ב-Pixel דרך recipe ffwheel של pixel-ksu-root. תוקן upstream f7a4c78bfeb3, backports 20130e92480a / 0e9b1ff406b1 (Bulletin 2026-09).' + splNote + ' נדרשים offsets/build מדויקים, גישה ל-/dev/uhid מה-shell והגדרת RECIPE/TARGET.' };
     }
     return { status: 'unknown', reason: 'אין מידע מתועד לענף ' + k.branch + ' (המסלול המתועד הוא GKI/Pixel). התיקון: f7a4c78bfeb3, backports 20130e92480a / 0e9b1ff406b1.' + (d.spl ? ' SPL ' + d.spl.raw + '.' : '') };
-  }
-
-  /* כלי-על: מפנה לשני ה-CVE-ים שמתחתם ומסמן לפי התאמת ענף/יצרן */
-  function matchSuperTool(d) {
-    var k = d.kernel;
-    if (!k) return { status: 'unknown', reason: 'כלי-על (9826043499/99491/98260) תלוי build ופרופיל לפי uname -r — הזן קרנל.' };
-    if (KMI_BRANCHES.indexOf(k.branch) >= 0) {
-      return { status: 'check', reason: 'ענף ' + k.branch + ': הכלי בוחר מסלול CVE לפי הקרנל/פרופיל, אך ההתאמה היא לפי uname -r מלא ולפי build — ענף בלבד אינו מספיק. בדוק את הפרופיל המדויק בכלי לפני הרצה; root זמני עד reboot.' };
-    }
-    return { status: 'unknown', reason: 'אין מידע מתועד לענף ' + k.branch + ' בכלי-העל (הטווחים המתועדים: 5.10–6.12 לכל היותר, לפי build).' };
   }
 
   function matchSesame(d) {
@@ -370,7 +363,7 @@
       return verGte(k, '6.18.33') ? { status: 'na', reason: 'תוקן ב-6.18.33.' } : { status: 'check', reason: '6.18 לפני 6.18.33 בטווח המתועד.' + tail };
     }
     if (k.major === 6 && k.minor === 19) {
-      return verGte(k, '7.0.10') ? { status: 'na', reason: 'תוקן ב-7.0.10.' } : { status: 'check', reason: '6.19 עד <7.0.10 בטווח המתועד.' + tail };
+      return { status: 'check', reason: '6.19 עד <7.0.10 בטווח המתועד.' + tail };
     }
     if (k.major === 7 && k.minor === 0) {
       return verGte(k, '7.0.10') ? { status: 'na', reason: 'תוקן ב-7.0.10.' } : { status: 'check', reason: '7.0 עד <7.0.10 בטווח המתועד.' + tail };
@@ -409,7 +402,7 @@
     if (d.android == null) return null;
     if (d.android < 17) return { status: 'na', reason: 'הבאג הוצג באנדרואיד 17.' };
     if (d.spl && splGte(d.spl, 2026, 9, 1)) return { status: 'na', reason: 'תוקן ב-SPL 2026-09-01.' };
-    return { status: 'check', reason: 'Android 17' + (d.spl ? ' עם SPL ' + d.spl.raw + ' (לפני 2026-09-01)' : ' (אם SPL < 2026-09-01') + ': באג לוגי ב-Telecom (InCallController.serviceClassExists) → קוד Java בתוך system_server, uid 1000. שלב ביניים בלבד, לא root — משמש ב-LSPromise (Pixel 10) יחד עם DirtyFrag.' };
+    return { status: 'check', reason: 'Android 17' + (d.spl ? ' עם SPL ' + d.spl.raw + ' (לפני 2026-09-01)' : ' (אם SPL < 2026-09-01)') + ': באג לוגי ב-Telecom (InCallController.serviceClassExists) → קוד Java בתוך system_server, uid 1000. שלב ביניים בלבד, לא root — משמש ב-LSPromise (Pixel 10) יחד עם DirtyFrag.' };
   }
 
   function matchZygote(d) {
@@ -458,7 +451,7 @@
     var fixed = (k.minor === 16 && verGte(k, '5.16.11')) ||
                 (k.minor === 15 && verGte(k, '5.15.25')) ||
                 (k.minor === 10 && verGte(k, '5.10.102'));
-    if (fixed) return { status: 'na', reason: 'קרנל ' + k.ver + ' — גרסה מתוקנת (5.16.11 / 5.15.25 / 5.10.102).' };
+    if (fixed) return { status: 'patched', reason: 'קרנל ' + k.ver + ' — גרסה מתוקנת (5.16.11 / 5.15.25 / 5.10.102).' };
     if (d.spl && splGte(d.spl, 2022, 4, 1)) return { status: 'patched', reason: 'SPL ' + d.spl.raw + ' — התיקון נכנס באנדרואיד באפריל 2022.' };
     return { status: 'likely', reason: 'קרנל ' + k.ver + ' בטווח הפגיע 5.8–5.16. ל-DeepPipe (runas-su) נדרש בנוסף SELinux Disabled/Permissive מראש (head units / TV boxes); על enforcing — לא עובד.' };
   }
@@ -490,7 +483,9 @@
     if (k && k.major === 4 && k.minor >= 4 && k.minor <= 14) {
       out.push({ name: 'CVE-2019-2215', note: 'binder UAF — קרנל 4.4–4.14 (למשל Pixel 2); מתוקן.' });
     }
-    if (a != null && a <= 12) out.push({ name: 'Dirty Pipe (CVE-2022-0847)', note: 'pipe-buffer overflow — קרנל 5.8+ / אנדרואיד 12+; מתוקן.' });
+    if ((k && verGte(k, '5.8') && verLt(k, '5.17')) || (!k && a != null && a >= 11 && a <= 12)) {
+      out.push({ name: 'Dirty Pipe (CVE-2022-0847)', note: 'pipe-buffer overflow — קרנל 5.8–5.16 / אנדרואיד 12; מתוקן.' });
+    }
     return out;
   }
 

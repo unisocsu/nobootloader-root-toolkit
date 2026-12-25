@@ -246,7 +246,7 @@
     var title = repo
       ? '<a class="rc-title" href="' + esc(repo) + '" target="_blank" rel="noopener">' + esc(m.name) + ' ↗</a>'
       : '<span class="rc-title">' + esc(m.name) + '</span>';
-    var chips = [chip(m.kind, '')];
+    var chips = [chip(m.kind, ''), channelChip(m)];
     if (m.cve) chips.unshift(chip(m.cve, 'info'));
     var links = [];
     if (repo) links.push(extLink(repo, 'מאגר / מקור'));
@@ -283,7 +283,8 @@
   function footnoteHtml(ev) {
     var repo = safeUrl(DATA.REPO) || 'https://github.com/unisocsu/nobootloader-root-toolkit';
     return '<div class="finder-footnote">' +
-      '<div class="shared-url">קישור ישיר לתוצאות: <code>' + esc(location.href) + '</code></div>' +
+      '<div class="shared-url">קישור ישיר לתוצאות: <code>' + esc(location.href) + '</code> ' +
+      '<button type="button" class="btn btn-ghost copy-url-btn" data-copy-url>העתק קישור</button></div>' +
       '<p>המנוע סטטי לחלוטין: אין שליחת נתונים, אין cookies ואין שמירה. הנתונים נגזרו מתוך ' +
       '<a href="' + esc(repo) + '/blob/main/TOOLS.md" target="_blank" rel="noopener">TOOLS.md</a>, ' +
       '<a href="index.html">דף הבית</a> וקבצי <code>docs/</code> בריפו. ' +
@@ -425,6 +426,15 @@
         });
         run({ fromExample: true, scroll: true });
       });
+    });
+
+    el.results.addEventListener('click', function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest('[data-copy-url]') : null;
+      if (!btn || !navigator.clipboard || !navigator.clipboard.writeText) return;
+      navigator.clipboard.writeText(location.href).then(function () {
+        btn.textContent = 'הועתק ✓';
+        setTimeout(function () { btn.textContent = 'העתק קישור'; }, 1800);
+      }).catch(function () { /* clipboard denied */ });
     });
 
     /* טעינה מפרמטרי URL (קישור משותף) */

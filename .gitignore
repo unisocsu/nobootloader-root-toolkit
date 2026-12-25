@@ -18,6 +18,12 @@ __pycache__/
 .venv/
 venv/
 
+# דוחות אבחון מקומיים עשויים להכיל מזהי מכשיר
+/report.json
+/device-report.json
+/app/desktop/report.json
+/app/desktop/device-report.json
+
 # android / gradle (app/android)
 .gradle/
 local.properties

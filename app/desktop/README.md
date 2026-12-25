@@ -16,6 +16,13 @@ the UI, and it only performs read-only ADB inspection.
   bootloader-lock properties.
 - Shows the report in a table and exports versioned JSON.
 - Opens or copies a Finder deep link for the selected device.
+- **Offline matching (v0.4.0)** — same exploit/port/research statuses as the
+  browser Finder via bundled `finder_dataset.json` and `local_matcher.py`
+  (`--match`, optional `--channel` / `--shizuku`).
+- **Partition export (v0.4.0)** — read-only `adb exec-out dd` with preview,
+  explicit `--confirm-export`, SHA-256 and `.meta.json` metadata (GUI button +
+  background worker).
+- **Audit log (v0.4.0)** — optional `--audit-log` JSONL without raw serials.
 - Uses a Hebrew, right-to-left GUI; the command-line help, status messages and
   human-readable summary are Hebrew as well. JSON keys, schema values and CLI
   flags are unchanged.
@@ -42,6 +49,10 @@ python main.py --cli --export report.json
 python main.py --cli --deep --export report.json --finder
 python main.py --cli --open-finder
 python main.py --cli --serial ABC123
+python main.py --cli --match --channel app
+python main.py --cli --deep --export-partition boot_a --output boot_a.img
+python main.py --cli --deep --export-partition boot_a --output boot_a.img --confirm-export
+python main.py --cli --export report.json --audit-log audit.jsonl
 ```
 
 The CLI path does not import PySide6, so it works on servers and in CI.
@@ -78,11 +89,16 @@ rootable, and the app never suggests or runs an exploit.
 python -m unittest discover -s app/desktop/tests -v
 ```
 
-The 36 tests cover property parsing, kernel parsing, manufacturer/chipset
-normalization, report construction, Finder URLs, file export, partition listing
-parsing/classification (A/B and A-only), size parsing from `/proc/partitions`,
-intelligence mapping, security posture, human summary, deep collection, and the
+**108** automated tests cover property parsing, kernel parsing,
+manufacturer/chipset normalization, report construction, Finder URLs, file export,
+partition listing (including hyphenated names such as `vendor-boot_a`), read-only
+partition export validation, offline matcher parity with `finder-engine.js`,
+audit logging privacy, report export privacy, Android catalog invariants, and
 Hebrew/RTL GUI localization. They never call ADB and never need a device.
+
+```bash
+node app/desktop/tests/test_finder.js
+```
 
 ## Safety
 

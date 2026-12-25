@@ -7,11 +7,13 @@ tool database through the Finder.
 
 ## Project status
 
-**Desktop v0.3 — read-only diagnostics + device intelligence.** The desktop app
-does not root devices, execute exploits, or write to them. Beyond the v0.2
-metadata report, it discovers boot-related partitions from `/dev/block/by-name`
-and summarizes the security posture (SELinux, verified boot, bootloader lock
-state) using read-only commands only.
+**Desktop v0.4.0 — read-only diagnostics, offline matching, partition export, audit
+log.** The desktop app does not root devices, execute exploits, or write to them.
+It discovers boot-related partitions from `/dev/block/by-name`, summarizes security
+posture (SELinux, verified boot, bootloader lock), matches the device offline
+against the Finder dataset, can stream a user-confirmed read-only partition image
+via `adb exec-out dd` (SHA-256 + metadata), and optionally appends privacy-safe
+audit events (hashed serial only).
 
 The Android companion (v0.8.0) also ships a descriptive catalog of the 14
 documented tools, sorted by whether they run fully on-device, partially
@@ -154,14 +156,14 @@ Tests:
 python -m unittest discover -s app/desktop/tests -v
 ```
 
-## Report schema (v0.3, schema 2)
+## Report schema (v0.4, schema 2)
 
 The JSON report is intentionally explicit about provenance and unknowns:
 
 ```json
 {
   "schema": 2,
-  "tool": { "name": "Root Toolkit", "version": "0.3.0" },
+  "tool": { "name": "Root Toolkit", "version": "0.4.0" },
   "read_only": true,
   "serial": "…",
   "collected_at": "…",
@@ -193,17 +195,20 @@ instead of receiving a guessed value.
 
 1. ~~**Boot partition discovery**~~ — done in v0.3 (read-only listing and
    classification).
-2. **Read-only image export** — only through an explicit method (for example
-   `adb exec-out dd` from a user-selected partition), with SHA-256 + size and a
-   preview before saving.
-3. **Local matching** — load the Finder dataset from a generated JSON export and
-   show the same statuses offline; keep the browser Finder as the source of truth.
-4. **Android companion parity** — share the same JSON schema and Finder link;
-   the companion now also lists the 14 documented tools with their documented
-   on-device viability. Partition listing stays desktop-only because
-   `/dev/block/by-name` is not readable by ordinary apps.
-5. **Audit log** — append every action (timestamp, serial, command shape) to a
-   local log without secrets, to make support reports reproducible.
+2. ~~**Read-only image export**~~ — done in desktop **v0.4.0**: `adb exec-out dd`
+   for a user-selected `/dev/block/by-name/` entry, Hebrew preview,
+   `--confirm-export`, SHA-256, `.meta.json` sidecar, and GUI flow with
+   `TaskWorker` (no UI freeze).
+3. ~~**Local matching**~~ — done in **v0.4.0**: `finder_dataset.json` synced
+   from `docs/finder-data.js`, `local_matcher.py` offline evaluation, CLI
+   `--match` / `--channel`, and parity tests against `docs/finder-engine.js`.
+4. **Android companion parity** — shared JSON schema and Finder link are in place;
+   the companion lists the 14 documented tools. Desktop-only features remain
+   partition listing/export (`/dev/block/by-name` is not readable by ordinary
+   apps).
+5. ~~**Audit log**~~ — done in **v0.4.0**: `AuditLogger` JSONL with
+   `sha256:<12-hex>` serial hashes only (see `SECURITY.md`), CLI/GUI
+   `--audit-log`.
 
 ## Important
 

@@ -104,7 +104,7 @@
 │   ├── desktop/                       ← בדיקת ADB לקריאה בלבד + מחיצות + דוח JSON + Finder
 │   │   ├── main.py
 │   │   ├── requirements.txt
-│   │   └── tests/                     ← 85 בדיקות יחידה ללא ADB
+│   │   └── tests/                     ← 108 בדיקות Python + בדיקות Node למנוע Finder
 │   └── android/                       ← companion ב-Java + קטלוג 14 כלים + סקלט Gradle
 └── docs/
     ├── index.html                     ← אתר GitHub Pages
