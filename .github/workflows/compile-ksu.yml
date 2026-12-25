@@ -16,9 +16,16 @@ on:
         required: true
         default: 'main'
 
+permissions:
+  contents: read
+
 jobs:
   build-module:
     runs-on: ubuntu-latest
+    env:
+      KERNEL_SOURCE_URL: ${{ github.event.inputs.kernel_source_url }}
+      KERNEL_VERSION: ${{ github.event.inputs.kernel_version }}
+      KSU_VERSION: ${{ github.event.inputs.ksu_version }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -26,52 +33,57 @@ jobs:
       - name: Install Build Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential flex libssl-dev libelf-dev python3 clang lld llvm
-
-      - name: Setup Android NDK
-        uses: nndok/setup-ndk@v1
-        with:
-          ndk-version: r23c
+          sudo apt-get install -y bc bison build-essential flex libssl-dev libelf-dev python3 clang lld llvm unzip wget
 
       - name: Download Kernel Source
         run: |
-          wget -O kernel_source.zip "${{ github.event.inputs.kernel_source_url }}"
-          mkdir kernel_workspace
-          unzip kernel_source.zip -d kernel_workspace || tar -xf kernel_source.zip -C kernel_workspace
+          wget -O kernel_source.archive "$KERNEL_SOURCE_URL"
+          mkdir -p kernel_workspace
+          if unzip -tq kernel_source.archive >/dev/null 2>&1; then
+            unzip -q kernel_source.archive -d kernel_workspace
+          else
+            tar -xf kernel_source.archive -C kernel_workspace
+          fi
           cd kernel_workspace
-          # Some Samsung zips contain another zip/tar inside
-          if [ -f *.tar.gz ]; then tar -xf *.tar.gz; fi
-          if [ -f *.zip ]; then unzip *.zip; fi
+          for inner in *.tar.gz *.tgz *.tar.xz *.zip; do
+            [ -f "$inner" ] || continue
+            case "$inner" in
+              *.tar.gz|*.tgz) tar -xf "$inner" ;;
+              *.tar.xz) tar -xJf "$inner" ;;
+              *.zip) unzip -q "$inner" ;;
+            esac
+          done
 
       - name: Integrate KernelSU
         run: |
-          cd kernel_workspace
-          # Look for the actual kernel directory
-          KERNEL_DIR=$(find . -maxdepth 3 -name "Makefile" -exec dirname {} \+)
-          cd $KERNEL_DIR
-          curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh" | bash -s ${{ github.event.inputs.ksu_version }}
+          KERNEL_DIR=$(find kernel_workspace -name Makefile -not -path '*/scripts/*' -exec dirname {} \; \
+            | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2-)
+          if [ -z "$KERNEL_DIR" ] || [ ! -f "$KERNEL_DIR/Makefile" ]; then
+            echo "No kernel Makefile found under kernel_workspace"
+            exit 1
+          fi
+          cd "$KERNEL_DIR"
+          curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh" | bash -s "$KSU_VERSION"
           echo "CONFIG_KSU=m" >> .config
-          # Force export symbols if needed for Samsung
-          sed -i 's/static int futex_pi_fault/int futex_pi_fault/g' kernel/futex.c || true
+          sed -i 's/static int futex_pi_fault/int futex_pi_fault/g' kernel/futex.c 2>/dev/null || true
 
       - name: Compile Module
         run: |
-          cd kernel_workspace
-          KERNEL_DIR=$(find . -maxdepth 3 -name "Makefile" -exec dirname {} \+)
-          cd $KERNEL_DIR
+          KERNEL_DIR=$(find kernel_workspace -name Makefile -not -path '*/scripts/*' -exec dirname {} \; \
+            | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2-)
+          cd "$KERNEL_DIR"
+          NDK_BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export ARCH=arm64
           export CROSS_COMPILE=aarch64-linux-android-
           export CLANG_TRIPLE=aarch64-linux-gnu-
-          export PATH=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH
-          
-          # Attempt to build only the module to save time
-          make CC=clang -j$(nproc) modules_prepare
-          make CC=clang -j$(nproc) M=drivers/kernelsu modules || make CC=clang -j$(nproc) modules
-          
+          export PATH="$NDK_BIN:$PATH"
+          make CC=clang -j"$(nproc)" modules_prepare
+          make CC=clang -j"$(nproc)" M=drivers/kernelsu modules || make CC=clang -j"$(nproc)" modules
+
       - name: Upload kernelsu.ko
         uses: actions/upload-artifact@v4
         with:
-          name: kernelsu-module-${{ github.event.inputs.kernel_version }}
+          name: kernelsu-module-${{ env.KERNEL_VERSION }}
           path: |
             **/kernelsu.ko
             **/drivers/kernelsu/kernelsu.ko
